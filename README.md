@@ -13,6 +13,9 @@ numpy, scipy and scikit-learn.
 * **Same embeddings.** Results match those of umap-learn's default pipeline in
   appearance and in quality scores.
 
+We wrote umappy because we needed a UMAP that does not depend on numba, for inclusion
+in [Orange Data Mining](https://orangedatamining.com).
+
 ![Embeddings of MNIST by umappy, umap-learn and openTSNE](report/figures/mnist.png)
 
 ## Install
