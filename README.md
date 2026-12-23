@@ -1,5 +1,7 @@
 # umappy
 
+[![tests](https://github.com/BlazZupan/umappy/actions/workflows/tests.yml/badge.svg)](https://github.com/BlazZupan/umappy/actions/workflows/tests.yml)
+
 A fast UMAP for Python. It runs the classic UMAP algorithm, follows the
 [openTSNE](https://github.com/pavlin-policar/openTSNE) interface, and needs only
 numpy, scipy and scikit-learn.
@@ -20,8 +22,8 @@ pip install git+https://github.com/BlazZupan/umappy
 ```
 
 This builds a C extension, so you need a C compiler (on macOS, the Xcode
-command-line tools). umappy has been built and tested on macOS with Apple silicon.
-The code is written for Linux and Windows too, but has not been tested there.
+command-line tools; on Windows, the Visual Studio build tools). umappy is tested on
+Linux, macOS and Windows. The timings below were measured only on macOS.
 
 ## Use
 

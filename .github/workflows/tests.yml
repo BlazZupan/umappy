@@ -21,7 +21,7 @@ jobs:
         python: ["3.10", "3.13"]
         include:
           # the oldest supported Python; umap-learn 0.6 is not needed to run umappy
-          - { os: ubuntu-latest, python: "3.9", minimal: true }
+          - { os: ubuntu-24.04, python: "3.9", minimal: true }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

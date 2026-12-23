@@ -302,13 +302,14 @@ def test_knn_graph_independent_of_threads():
 
 def test_multilevel_spectral_matches_lanczos(monkeypatch):
     import scipy.linalg
-    X = np.random.RandomState(0).uniform(size=(20000, 3)) * [4, 2, 1]
+    # sides 4:3:1 keep the leading eigenvalues apart (4:2:1 would make the 2nd and 3rd equal)
+    X = np.random.RandomState(0).uniform(size=(20000, 3)) * [4, 3, 1]
     P = affinity.FuzzySimplicialSet(X, n_jobs=-1, random_state=0).P
     fast = initialization._spectral_connected(P, 2, 0)
     monkeypatch.setattr(initialization, "MULTILEVEL_MIN", 10 ** 9)
     ref = initialization._spectral_connected(P, 2, 0, tol=1e-6)
     cos = np.linalg.svd(scipy.linalg.orth(fast).T @ scipy.linalg.orth(ref))[1]
-    assert cos.min() > 0.99
+    assert cos.min() > 0.999
 
 
 def test_concurrent_fits_and_fork():
