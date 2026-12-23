@@ -16,7 +16,7 @@ numpy, scipy and scikit-learn.
 We wrote umappy because we needed a UMAP that does not depend on numba, for inclusion
 in [Orange Data Mining](https://orangedatamining.com).
 
-![Embeddings of MNIST by umappy, umap-learn and openTSNE](report/figures/mnist.png)
+<img src="docs/mnist.webp" width="700" alt="Embeddings of MNIST by umappy, umap-learn and openTSNE">
 
 ## Install
 

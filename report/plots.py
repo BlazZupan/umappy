@@ -158,7 +158,17 @@ def main():
                     f" & {su:.1f}$\\times$ & {sm:.2f}$\\times$ & {st:.0f}$\\times$ & {a} \\\\")
         print(rows[-1], flush=True)
     speed_figure(times, shapes)
+    if EXT == "png":
+        readme_figure()
     open(os.path.join(RES, "table.tex"), "w").write("\n".join(rows) + "\n")
+
+
+def readme_figure(width=1600):
+    """A small copy of the MNIST figure for README.md (about a tenth of the png)."""
+    from PIL import Image
+    im = Image.open(os.path.join(FIG, "mnist.png")).convert("RGB")
+    im = im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
+    im.save(os.path.join(HERE, "..", "docs", "mnist.webp"), quality=60, method=6)
 
 
 if __name__ == "__main__":
