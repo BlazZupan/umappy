@@ -1,0 +1,27 @@
+# build products
+__pycache__/
+*.py[co]
+*.so
+*.pyd
+*.egg-info/
+build/
+dist/
+umappy/_core.c
+
+# environments and tools
+.venv/
+.pytest_cache/
+.DS_Store
+
+# downloaded data and saved embeddings
+bench/data/
+bench/out/
+report/results/*.npy
+report/figures/*.pdf
+
+# LaTeX
+*.aux
+*.fdb_latexmk
+*.fls
+*.log
+*.out

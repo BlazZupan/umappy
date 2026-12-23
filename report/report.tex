@@ -1,0 +1,366 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{graphicx}
+\DeclareGraphicsExtensions{.png,.pdf} % plots.py writes png (default) or vector pdf
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{float}
+\usepackage[colorlinks=true,linkcolor=black,citecolor=black,urlcolor=blue!60!black]{hyperref}
+
+\captionsetup{font=small,labelfont=bf}
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,frame=single,rulecolor=\color{black!20},
+        backgroundcolor=\color{black!3},keywordstyle=\color{blue!60!black},language=Python,
+        commentstyle=\color{black!55},showstringspaces=false,aboveskip=6pt,belowskip=6pt}
+\makeatletter\newcommand{\inputrows}[1]{\@@input #1 }\makeatother
+\newcommand{\umappy}{\texttt{umappy}}
+
+\title{\umappy: a fast UMAP for Python\\[2pt]
+\large Speed and embedding comparison with umap-learn and openTSNE}
+\author{}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent \umappy{} is a new implementation of UMAP that depends only on numpy, scipy
+and scikit-learn and follows the openTSNE programming interface.
+We compared it with the reference UMAP implementation, umap-learn, and with openTSNE on
+eight data sets: three image collections, four single-cell gene-expression atlases and one
+synthetic set with 250{,}000 points.
+We ran both pipelines of umap-learn 0.6.1: the default one, whose algorithm \umappy{}
+implements, and the new opt-in ``modern'' one.
+\umappy{} was $4.3$--$11\times$ faster than default umap-learn on the real data sets and
+$55\times$ faster on the largest one, and $29$--$94\times$ faster than openTSNE.
+It was about as fast as modern umap-learn: $1.1$--$2.5\times$ faster on six data sets,
+equal on one and $6\%$ slower on one.
+The \umappy{} and default umap-learn embeddings look alike and have the same
+10-nearest-neighbour classification accuracy to within $0.006$.
+\end{abstract}
+
+\section{Methods compared}
+
+\paragraph{umap-learn} is the reference implementation of UMAP \cite{mcinnes2018umap},
+distributed on PyPI as \texttt{umap-learn} and imported as \texttt{umap}.
+UMAP first builds a $k$-nearest-neighbour graph ($k=15$) and turns it into a symmetric
+weighted graph, the \emph{fuzzy simplicial set}. It initialises the layout with the
+leading eigenvectors of the graph Laplacian (a spectral embedding) and then optimises
+the layout with stochastic gradient descent: it samples edges as attractive pairs and
+random points as repulsive pairs (negative sampling).
+umap-learn is written in Python and compiled at run time by numba. It uses pynndescent
+for the neighbour search and scipy's ARPACK for the spectral initialisation.
+Version 0.6 added a second, opt-in pipeline (\texttt{compatibility\_layout=False}), which
+is announced as the future default. We call it \emph{modern}. It replaces stochastic
+gradient descent by the Adam optimiser and the spectral initialisation by a recursive,
+coarse-to-fine layout, and it uses faster neighbour-search settings. Its embeddings
+therefore differ from those of the default pipeline.
+
+\paragraph{openTSNE} \cite{policar2024opentsne} implements t-SNE.
+It turns the neighbourhood of each point into a perplexity-calibrated Gaussian
+distribution, using 90 neighbours from Annoy for perplexity 30. It then minimises the
+Kullback--Leibler divergence to a Student-$t$ similarity in the embedding, in two
+phases: 250 iterations with early exaggeration and 500 regular iterations. Repulsive
+forces are approximated with Barnes--Hut below 10{,}000 points and with FFT-accelerated
+interpolation \cite{linderman2019fitsne} above.
+The heavy computation is written in Cython, and the only run-time dependencies are numpy,
+scipy and scikit-learn. t-SNE is a different method from UMAP; we include it as the
+reference point for a well-engineered, dependency-light embedding library.
+
+\paragraph{\umappy} reimplements umap-learn's default
+pipeline and keeps its parameter defaults. The interface follows openTSNE:
+\texttt{fit} returns an embedding object with \texttt{optimize}, \texttt{transform} and
+\texttt{prepare\_partial}. All computation-heavy steps are in about 2{,}000 lines of C
+behind a thin Cython wrapper, multithreaded with native threads and with no OpenMP or JIT
+compilation. The run-time dependencies are the same as openTSNE's. The main differences
+from umap-learn are in how the steps are computed, not in what they compute:
+\begin{itemize}\itemsep0pt
+\item \textbf{Neighbour search.} The $k$-nearest-neighbour graph comes from NN-descent
+  seeded by random-projection trees. For data with $d\ge32$, the early iterations use
+  8-bit quantised distances, and the resulting neighbour lists are re-scored with exact
+  distances.
+\item \textbf{Spectral initialisation.} It computes the same eigenvectors as umap-learn,
+  but solves the equivalent largest-eigenvalue problem in single precision. Graphs with
+  8{,}000 or more points are solved coarse to fine: ARPACK on a coarsened graph, then
+  refinement by Chebyshev-filtered subspace iteration with multithreaded sparse products.
+\item \textbf{SGD.} The optimisation uses the same updates as umap-learn, reorganised
+  for vector instructions: up to 16 edges with different head points are computed
+  together with their negative samples, the sampling schedule needs no per-edge state,
+  and $x^b$ is evaluated with a polynomial approximation (relative error below $10^{-4}$). Threads
+  synchronise at the end of every epoch.
+\end{itemize}
+
+\section{Experimental setup}
+
+\paragraph{Data.} Table~\ref{tab:data} lists the data sets. The single-cell data sets
+are those used in the openTSNE paper \cite{policar2024opentsne}, taken from the authors'
+public copies of the raw counts. We applied the same standard preprocessing to each:
+\begin{enumerate}\itemsep0pt
+\item library-size normalisation to the median total count;
+\item $\log(1+x)$ transformation;
+\item selection of the 3{,}000 genes with the highest variance;
+\item PCA to 50 components.
+\end{enumerate}
+Points are coloured by the authors' cell-type annotations. The image data sets use raw
+pixel values.
+
+We left out three data sets from the openTSNE paper:
+\begin{itemize}\itemsep0pt
+\item \textbf{Harris 2018} has no cell-type labels.
+\item \textbf{The 1.3-million-cell 10x mouse brain data set} would push openTSNE and
+  umap-learn past the 10-minute limit on a single run. We estimated this by
+  extrapolating the run times of openTSNE and default umap-learn on 250k points
+  (122\,s and 117\,s). Its preprocessed copy
+  is also distributed only as a Python pickle, which we chose not to load from an
+  untrusted download.
+\item \textbf{Cao 2019} (2 million cells) would also exceed the 10-minute limit.
+\end{itemize}
+In its place we use a synthetic set of 250{,}000 points in 50 dimensions: 20 Gaussian
+clusters in a 5-dimensional latent space, mapped non-linearly with
+$\tanh(\mathbf{z}A)$ and with noise added.
+
+\begin{table}[H]
+\centering\small
+\caption{Data sets.}\label{tab:data}
+\begin{tabular}{@{}llrrrl@{}}
+\toprule
+Data set & Content & $n$ & $d$ & classes & Source \\
+\midrule
+Digits & $8\times8$ handwritten digits & 1{,}797 & 64 & 10 & scikit-learn \\
+MNIST & $28\times28$ handwritten digits & 70{,}000 & 784 & 10 & OpenML \\
+Fashion-MNIST & $28\times28$ clothing images & 70{,}000 & 784 & 10 & OpenML \\
+Macosko 2015 & mouse retina, Drop-seq & 44{,}808 & 50 & 12 & \cite{macosko2015} \\
+Shekhar 2016 & mouse retinal bipolar cells, Drop-seq & 26{,}830 & 50 & 13 & \cite{shekhar2016} \\
+Tasic 2018 & mouse neocortex, SMART-Seq & 21{,}874 & 50 & 4 & \cite{tasic2018} \\
+Hochgerner 2018 & mouse dentate gyrus, 10x Chromium & 24{,}185 & 50 & 22 & \cite{hochgerner2018} \\
+Synthetic 250k & 20 clusters on a 5-D manifold & 250{,}000 & 50 & 20 & this report \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{How the methods were run.} All methods used default parameters and all
+CPU cores. Listing~\ref{lst:calls} shows the exact calls.
+\begin{itemize}\itemsep0pt
+\item \textbf{umap-learn} was run with \texttt{compatibility\_layout=True}, its current
+  default pipeline, and with \texttt{compatibility\_layout=False}, the modern one. We gave
+  it no \texttt{random\_state}, because the default pipeline then falls back to a single
+  thread. The optional \texttt{rinnd} neighbour-search backend was not installed.
+\item \textbf{UMAP parameters} (all implementations): $k=15$ neighbours,
+  \texttt{min\_dist}$=0.1$, spectral initialisation (recursive in the modern pipeline),
+  and 200 epochs (500 for Digits,
+  which has fewer than 10{,}000 points).
+\item \textbf{openTSNE parameters:} perplexity 30, PCA initialisation, and 250 + 500
+  iterations.
+\end{itemize}
+
+\begin{lstlisting}[caption={The calls that were timed.},label=lst:calls,captionpos=b]
+from umappy import UMAP                                  # umappy 0.1.0
+Y = UMAP(random_state=0).fit(X)                          # n_jobs=-1 is the default
+
+import umap                                              # umap-learn 0.6.1
+Y = umap.UMAP(compatibility_layout=True, n_jobs=-1).fit_transform(X)   # default
+Y = umap.UMAP(compatibility_layout=False, n_jobs=-1).fit_transform(X)  # modern
+
+from openTSNE import TSNE                                # openTSNE 1.0.4
+Y = TSNE(n_jobs=-1, random_state=0).fit(X)
+\end{lstlisting}
+
+\paragraph{Timing protocol.} We measured the wall-clock time of the single call in
+Listing~\ref{lst:calls}, from raw input matrix to final embedding, including neighbour
+search. Each method and data set ran in a fresh Python process that first embedded 500
+digits and 5{,}000 MNIST images as a warm-up. The warm-up excludes umap-learn's numba
+compilation, including that of the neighbour search used from 4{,}096 points on, from its
+times; \umappy{} and openTSNE need no compilation. Fits shorter than 30\,s were repeated
+five times in the same process and we report the median; openTSNE and default umap-learn
+on 250k points were timed once. A run was cut off after 10
+minutes, but none reached that limit.
+
+\paragraph{Environment.} Apple M5 (4 performance and 6 efficiency cores, 32\,GB RAM),
+macOS, Python 3.13, numpy 2.5, scipy 1.18, scikit-learn 1.9, umap-learn 0.6.1
+(numba 0.68, pynndescent 0.8.0), and openTSNE 1.0.4.
+
+\paragraph{Quality measure.} As a simple, label-based check that the embeddings keep
+the class structure, we report the 5-fold cross-validated accuracy of a 10-nearest-neighbour
+classifier trained on the 2-D embedding. Accuracy is invariant to rotation and reflection.
+
+\section{Speed}
+
+Figure~\ref{fig:speed} and Table~\ref{tab:speed} summarise the results.
+On the seven real data sets, \umappy{} took 0.07--1.0\,s, default umap-learn 0.29--6.8\,s,
+modern umap-learn 0.17--1.2\,s and openTSNE 1.9--58\,s.
+On the 250k synthetic set, default umap-learn took 117\,s, close to openTSNE's 122\,s.
+\umappy{} and modern umap-learn both took 2.1\,s.
+In separate single runs on $10^6\times50$ synthetic points, \umappy{} took 10.4\,s and
+modern umap-learn 9.1\,s, so the modern pipeline has a small advantage on very large data.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\linewidth]{figures/speed}
+\caption{Wall-clock time of a single \texttt{fit}, on a logarithmic scale, with all
+cores in use. \umappy{} and modern umap-learn are shifted vertically where they would
+overlap. The grey bar spans the fastest to the slowest method on each data set.}
+\label{fig:speed}
+\end{figure}
+
+\begin{table}[H]
+\centering\footnotesize
+\caption{Run times, speed-ups of \umappy{} and 10-NN accuracy in the embedding. The best
+accuracy in each row is in bold.}
+\label{tab:speed}
+\setlength{\tabcolsep}{4pt}
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lrr rrrr rrr cccc@{}}
+\toprule
+ & & & \multicolumn{4}{c}{time} & \multicolumn{3}{c}{speed-up of \umappy{} vs.} &
+ \multicolumn{4}{c}{10-NN accuracy} \\
+\cmidrule(lr){4-7}\cmidrule(lr){8-10}\cmidrule(l){11-14}
+ & & & & \multicolumn{2}{c}{umap-learn} & & \multicolumn{2}{c}{umap-learn} & & &
+ \multicolumn{2}{c}{umap-learn} & \\
+Data set & $n$ & $d$ & \umappy & default & modern & openTSNE & default & modern & openTSNE
+ & \umappy & default & modern & openTSNE \\
+\midrule
+\inputrows{results/table.tex}
+\bottomrule
+\end{tabular}}
+\end{table}
+
+The accuracies of \umappy{} and default umap-learn differ by at most $0.006$, similar to the
+variation between random seeds: with four seeds on Fashion-MNIST (evaluated on a sample of
+5{,}000 points), the standard deviation was $0.004$--$0.007$. Modern umap-learn is $0.013$
+lower on Digits and $0.013$ higher on Fashion-MNIST.
+openTSNE scores about the same on all data sets except Fashion-MNIST. There, t-SNE's more
+uniform use of the plane separates the visually similar tops (shirt, pullover, coat)
+better than UMAP does.
+
+\section{Embeddings}
+
+Figures~\ref{fig:digits}--\ref{fig:synthetic} show the final embeddings.
+
+\paragraph{Reading the figures.}
+\begin{itemize}\itemsep0pt
+\item \textbf{Alignment.} The umap-learn and openTSNE embeddings were rotated or
+  reflected onto the \umappy{} embedding (orthogonal Procrustes) so that the panels can
+  be compared directly. Neither the shapes nor the distances changed.
+\item \textbf{Colours.} The seven largest classes have their own colours, and the
+  remaining classes are grey. Class names are written at each class's median position,
+  so identity does not depend on colour alone.
+\item \textbf{Panel titles} give the run time and the 10-NN accuracy.
+\end{itemize}
+
+\paragraph{\umappy{} vs.\ default umap-learn.} The two produce the same picture on every data
+set: the same clusters, the same shapes and, in most cases, the same arrangement of
+clusters. Where the arrangement differs, for example the two GABAergic groups in
+Tasic 2018 or the placement of the synthetic clusters, it is in the global placement
+of clusters. The UMAP objective does not pin that down, and it also varies between runs
+of the same implementation with different seeds.
+
+\paragraph{Modern umap-learn.} It finds the same clusters, but arranges them differently,
+as expected from its different initialisation and optimiser.
+
+\paragraph{openTSNE.} It shows the characteristic t-SNE look. Clusters are larger and
+fill the plane, gaps between them are narrower, and large populations such as the rods
+in Macosko 2015 spread over a big area.
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/digits}
+\caption{Digits ($n=1{,}797$).}\label{fig:digits}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/mnist}
+\caption{MNIST ($n=70{,}000$). \umappy{} and default umap-learn agree cluster by cluster. The
+digits 4, 5 and 8 are shown in grey.}\label{fig:mnist}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/fmnist}
+\caption{Fashion-MNIST ($n=70{,}000$). The tops (T-shirt, pullover, coat, shirt) overlap
+in all UMAP embeddings. Bag, sneaker and ankle boot are shown in grey.}\label{fig:fmnist}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/macosko_2015}
+\caption{Macosko 2015, mouse retina ($n=44{,}808$).}\label{fig:macosko}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/shekhar_2016}
+\caption{Shekhar 2016, mouse retinal bipolar cells ($n=26{,}830$).}\label{fig:shekhar}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/tasic_2018}
+\caption{Tasic 2018, mouse neocortex ($n=21{,}874$), coloured by the four top-level
+classes.}\label{fig:tasic}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/hochgerner_2018}
+\caption{Hochgerner 2018, developing mouse dentate gyrus ($n=24{,}185$); 15 of the 22
+annotated cell types are shown in grey.}\label{fig:hochgerner}
+\end{figure}
+
+\begin{figure}[p]
+\centering
+\includegraphics[width=0.7\linewidth]{figures/synthetic_250k}
+\caption{Synthetic, 20 clusters ($n=250{,}000$). Every method separates most of
+the 20 clusters; a few neighbouring ones touch.}\label{fig:synthetic}
+\end{figure}
+
+\section{Summary}
+
+\begin{itemize}\itemsep0pt
+\item \textbf{Speed.} On the real data sets, \umappy{} computes UMAP embeddings
+  $4.3$--$11\times$ faster than default umap-learn, and $55\times$ faster on 250k points.
+  It is about as fast as umap-learn's modern pipeline, without changing the UMAP algorithm
+  and without compilation at run time. Being dependency-light does not cost speed:
+  \umappy{} has openTSNE's dependencies and is $29$--$94\times$ faster than openTSNE.
+\item \textbf{Quality.} The embeddings match default umap-learn's in appearance and in
+  neighbourhood-based accuracy.
+\item \textbf{UMAP vs.\ t-SNE.} The difference between UMAP and t-SNE is mainly one of
+  method, not implementation: the t-SNE objective needs more neighbours and many more
+  full-gradient iterations.
+\end{itemize}
+
+\paragraph{Reproducing.} The scripts are in the \texttt{bench/} and \texttt{report/} directories:
+\begin{enumerate}\itemsep0pt
+\item \texttt{bench/get\_data.py} downloads the image data;
+\item \texttt{report/prepare\_scrna.py} preprocesses the single-cell data;
+\item \texttt{report/run.py} runs the timings;
+\item \texttt{report/plots.py} draws the figures and writes the table;
+\item \texttt{latexmk -pdf report.tex} builds this document.
+\end{enumerate}
+
+\begin{thebibliography}{9}\small
+\bibitem{mcinnes2018umap} L.~McInnes, J.~Healy, J.~Melville. UMAP: Uniform Manifold
+Approximation and Projection for Dimension Reduction. arXiv:1802.03426, 2018.
+\bibitem{policar2024opentsne} P.~G.~Poli\v{c}ar, M.~Stra\v{z}ar, B.~Zupan. openTSNE: A
+Modular Python Library for t-SNE Dimensionality Reduction and Embedding. \emph{Journal of
+Statistical Software} 109(3), 2024. doi:10.18637/jss.v109.i03.
+\bibitem{linderman2019fitsne} G.~Linderman, M.~Rachh, J.~G.~Hoskins, S.~Steinerberger,
+Y.~Kluger. Fast Interpolation-Based t-SNE for Improved Visualization of Single-Cell
+RNA-Seq Data. \emph{Nature Methods} 16(3):243--245, 2019.
+\bibitem{macosko2015} E.~Z.~Macosko et al. Highly Parallel Genome-Wide Expression
+Profiling of Individual Cells Using Nanoliter Droplets. \emph{Cell} 161(5):1202--1214, 2015.
+\bibitem{shekhar2016} K.~Shekhar et al. Comprehensive Classification of Retinal Bipolar
+Neurons by Single-Cell Transcriptomics. \emph{Cell} 166(5):1308--1323, 2016.
+\bibitem{tasic2018} B.~Tasic et al. Shared and Distinct Transcriptomic Cell Types Across
+Neocortical Areas. \emph{Nature} 563(7729):72--78, 2018.
+\bibitem{hochgerner2018} H.~Hochgerner, A.~Zeisel, P.~L\"onnerberg, S.~Linnarsson.
+Conserved Properties of Dentate Gyrus Neurogenesis Across Postnatal Development Revealed
+by Single-Cell RNA Sequencing. \emph{Nature Neuroscience} 21(2):290--299, 2018.
+\end{thebibliography}
+
+\end{document}
