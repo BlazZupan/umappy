@@ -1,0 +1,38 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}, Python ${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python: ["3.10", "3.13"]
+        include:
+          # the oldest supported Python; umap-learn 0.6 is not needed to run umappy
+          - { os: ubuntu-latest, python: "3.9", minimal: true }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install with umap-learn
+        if: ${{ !matrix.minimal }}
+        run: python -m pip install -v ".[test]"
+      - name: Install without umap-learn
+        if: ${{ matrix.minimal }}
+        run: python -m pip install . pytest
+      # importlib mode keeps the source folder off sys.path, so the installed package is tested
+      - name: Test
+        run: pytest tests -v -ra --import-mode=importlib --durations=5
